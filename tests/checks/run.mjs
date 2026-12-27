@@ -5,6 +5,7 @@ const checks = [
   ['launcher', ['--experimental-vm-modules', 'tests/checks/launcher.mjs']],
   ['transport', ['tests/checks/transport.mjs']],
   ['authenticated-host', ['tests/checks/authenticated-host.mjs']],
+  ['socket-tos', ['tests/checks/socket-tos.mjs']],
   ['startup', ['tests/checks/startup.mjs']],
   ['system-theme', ['tests/checks/system-theme.mjs']],
   ['commands', ['tests/checks/commands.mjs']],

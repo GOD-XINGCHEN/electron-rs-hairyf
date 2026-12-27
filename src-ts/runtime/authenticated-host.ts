@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { session } from 'electron'
 import type { Session } from 'electron'
+import { guardSocketTypeOfService } from './socket-tos'
 import type { Webview } from './webview'
+
+function fetchAuthenticated(input: string | URL, init?: RequestInit & { duplex?: string }): Promise<Response> {
+  guardSocketTypeOfService()
+  return fetch(input, init)
+}
 
 type Host = { id: string; documentUrl: string; backendOrigin: string; cookie: string }
 type Binding = { owner?: Webview; host?: Host; retiredOrigin?: string }
@@ -21,7 +27,7 @@ export class AuthenticatedHosts {
     if (typeof value !== 'string') throw new Error('invalid Host launch URL')
     const url = new URL(value)
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) throw new Error('invalid Host launch URL')
-    const response = await fetch(url, { redirect: 'manual' })
+    const response = await fetchAuthenticated(url, { redirect: 'manual' })
     const cookie = response.headers.get('set-cookie')
     await response.body?.cancel()
     if (response.status !== 303 || !cookie) throw new Error('Host authentication failed')
@@ -120,7 +126,7 @@ export class AuthenticatedHosts {
     headers.set('cookie', host.cookie)
     headers.set('origin', host.backendOrigin)
     const init: RequestInit & { duplex: string } = { method: request.method, headers, body: request.body, signal: request.signal, duplex: 'half', redirect: 'manual' }
-    const response = await fetch(request.url, init)
+    const response = await fetchAuthenticated(request.url, init)
     const outgoing = new Headers(response.headers)
     for (const name of STRIP_RESPONSE_HEADERS) outgoing.delete(name)
     return new Response(response.body, { status: response.status, headers: outgoing })
