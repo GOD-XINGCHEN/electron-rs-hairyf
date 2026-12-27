@@ -16,6 +16,7 @@ import { Shortcuts } from './runtime/shortcuts'
 import { Webviews } from './runtime/webview'
 import { menuTemplate, Windows } from './runtime/window'
 import type { WindowMenuItem } from './runtime/window'
+import { guardSocketTypeOfService } from './runtime/socket-tos'
 import { arg, noop } from './utils'
 
 /**
@@ -30,6 +31,7 @@ import { arg, noop } from './utils'
  */
 
 const appName = process.env.ELECTRON_RS_APP_NAME
+guardSocketTypeOfService()
 if (appName) app.setName(appName)
 // An explicit `--user-data-dir` is the host's decision and outranks the owner
 // derivation: a runtime that names its own profile directory must get that one,
