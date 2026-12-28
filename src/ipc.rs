@@ -28,6 +28,30 @@ const STDERR_TAIL_SETTLE: Duration = Duration::from_millis(250);
 pub type Event = Value;
 type RpcResult = Result<Value, Error>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ExitStatusInfo {
+  pub code: Option<i32>,
+  pub signal: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OrphanCleanup {
+  #[default]
+  None,
+  Terminated,
+  Failed,
+  JobObject,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ExitDiagnostics {
+  pub exit: Option<ExitStatusInfo>,
+  pub terminated_by_host: bool,
+  pub orphan_cleanup: OrphanCleanup,
+  pub stderr_tail: Vec<String>,
+}
+
 /// A typed Electron request and its response.
 pub trait RpcRequest: Serialize + Send + 'static {
   type Response: DeserializeOwned + Send + 'static;
@@ -105,7 +129,10 @@ pub struct Electron {
   subscribers: Mutex<Subscribers>,
   next_id: AtomicU64,
   closed: AtomicBool,
+  shutdown_started: AtomicBool,
   child: Mutex<Option<Child>>,
+  stderr: Mutex<Option<StderrTail>>,
+  diagnostics: Mutex<ExitDiagnostics>,
   #[cfg(windows)]
   job: Mutex<Option<std::os::windows::io::OwnedHandle>>,
   /// Version reported by Electron during the handshake.
@@ -234,6 +261,11 @@ impl Electron {
       use std::os::windows::process::CommandExt;
       command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    #[cfg(unix)]
+    {
+      use std::os::unix::process::CommandExt;
+      command.process_group(0);
+    }
     let deadline = Instant::now()
       .checked_add(timeout)
       .ok_or("Electron startup timeout is too large")?;
@@ -335,7 +367,10 @@ impl Electron {
       }),
       next_id: AtomicU64::new(0),
       closed: AtomicBool::new(false),
+      shutdown_started: AtomicBool::new(false),
       child: Mutex::new(Some(child)),
+      stderr: Mutex::new(stderr_tail),
+      diagnostics: Mutex::new(ExitDiagnostics::default()),
       #[cfg(windows)]
       job: Mutex::new(job),
       version,
@@ -559,14 +594,62 @@ impl Electron {
 
   /// Close IPC, wake pending calls, close subscriptions, and terminate/reap Electron.
   pub fn shutdown(&self) {
-    self.disconnect();
-    let _ = self.shutdown_stream.shutdown(Shutdown::Both);
-    #[cfg(windows)]
-    lock_unpoisoned(&self.job).take();
-    if let Some(mut child) = lock_unpoisoned(&self.child).take() {
-      let _ = child.kill();
-      let _ = child.wait();
+    if self.shutdown_started.swap(true, Ordering::SeqCst) {
+      return;
     }
+    let _ = self.shutdown_stream.shutdown(Shutdown::Both);
+    let mut exit = None;
+    let mut terminated_by_host = false;
+    let mut orphan_cleanup = OrphanCleanup::None;
+    #[cfg(unix)]
+    let mut child_pid = None;
+    if let Some(mut child) = lock_unpoisoned(&self.child).take() {
+      #[cfg(unix)]
+      {
+        child_pid = Some(child.id());
+      }
+      match child.try_wait() {
+        Ok(Some(status)) => exit = Some(exit_status_info(status)),
+        Ok(None) | Err(_) => {
+          terminated_by_host = true;
+          let _ = child.kill();
+          exit = child.wait().ok().map(exit_status_info);
+        }
+      }
+    }
+    #[cfg(windows)]
+    if lock_unpoisoned(&self.job).take().is_some() {
+      orphan_cleanup = OrphanCleanup::JobObject;
+    }
+    #[cfg(unix)]
+    if let Some(pid) = child_pid {
+      orphan_cleanup = terminate_orphan_group(pid);
+    }
+    let stderr_tail = match lock_unpoisoned(&self.stderr).take() {
+      Some(mut tail) => {
+        let lines = tail.lines(STDERR_TAIL_SETTLE);
+        tail.stop();
+        lines
+      }
+      None => Vec::new(),
+    };
+    {
+      let mut diagnostics = lock_unpoisoned(&self.diagnostics);
+      if exit.is_some() {
+        diagnostics.exit = exit;
+        diagnostics.terminated_by_host = terminated_by_host;
+      }
+      if !stderr_tail.is_empty() {
+        diagnostics.stderr_tail = stderr_tail;
+      }
+      diagnostics.orphan_cleanup = orphan_cleanup;
+    }
+    self.disconnect();
+  }
+
+  /// Exit status, stderr tail and orphan cleanup captured while shutting down.
+  pub fn exit_diagnostics(&self) -> ExitDiagnostics {
+    lock_unpoisoned(&self.diagnostics).clone()
   }
 
   fn start_reader(self: &Arc<Self>, mut reader: BufReader<TcpStream>) -> Result<(), Error> {
@@ -693,6 +776,78 @@ impl Drop for Electron {
   fn drop(&mut self) {
     self.shutdown();
   }
+}
+
+fn exit_status_info(status: std::process::ExitStatus) -> ExitStatusInfo {
+  #[cfg(unix)]
+  {
+    use std::os::unix::process::ExitStatusExt;
+    ExitStatusInfo { code: status.code(), signal: status.signal() }
+  }
+  #[cfg(not(unix))]
+  {
+    ExitStatusInfo { code: status.code(), signal: None }
+  }
+}
+
+#[cfg(unix)]
+fn orphan_group_alive(pgid: libc::pid_t) -> bool {
+  #[cfg(target_os = "linux")]
+  {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+      return unsafe { libc::kill(-pgid, 0) } == 0;
+    };
+    for entry in entries.flatten() {
+      let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
+        continue;
+      };
+      let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        continue;
+      };
+      let Some(close) = stat.rfind(')') else { continue; };
+      let mut fields = stat[close + 1..].split_whitespace();
+      let state = fields.next().unwrap_or_default();
+      let _ppid = fields.next();
+      let pgrp = fields.next().and_then(|value| value.parse::<i32>().ok());
+      if pgrp == Some(pgid) && state != "Z" && state != "X" {
+        return true;
+      }
+    }
+    false
+  }
+  #[cfg(not(target_os = "linux"))]
+  {
+    unsafe { libc::kill(-pgid, 0) == 0 }
+  }
+}
+
+#[cfg(unix)]
+fn terminate_orphan_group(pid: u32) -> OrphanCleanup {
+  let Ok(pgid) = libc::pid_t::try_from(pid) else {
+    return OrphanCleanup::None;
+  };
+  if pgid <= 0 || !orphan_group_alive(pgid) {
+    return OrphanCleanup::None;
+  }
+  unsafe {
+    let _ = libc::kill(-pgid, libc::SIGTERM);
+  }
+  for _ in 0..20 {
+    if !orphan_group_alive(pgid) {
+      return OrphanCleanup::Terminated;
+    }
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  unsafe {
+    let _ = libc::kill(-pgid, libc::SIGKILL);
+  }
+  for _ in 0..20 {
+    if !orphan_group_alive(pgid) {
+      return OrphanCleanup::Terminated;
+    }
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  OrphanCleanup::Failed
 }
 
 struct StderrTailState {
@@ -1003,7 +1158,10 @@ mod tests {
       }),
       next_id: AtomicU64::new(0),
       closed: AtomicBool::new(false),
+      shutdown_started: AtomicBool::new(false),
       child: Mutex::new(None),
+      stderr: Mutex::new(None),
+      diagnostics: Mutex::new(ExitDiagnostics::default()),
       #[cfg(windows)]
       job: Mutex::new(None),
       version,
@@ -1717,5 +1875,172 @@ mod tests {
     assert!(error
       .source()
       .is_some_and(|cause| cause.is::<serde_json::Error>()));
+  }
+
+  fn spawn_fake_child(mode: &str) -> Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+      .args(["--exact", "ipc::tests::fake_child_worker", "--nocapture"])
+      .env("ELECTRON_RS_IPC_TEST_MODE", mode)
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+      use std::os::unix::process::CommandExt;
+      command.process_group(0);
+    }
+    command.spawn().unwrap()
+  }
+
+  #[test]
+  fn fake_child_worker() {
+    let Ok(mode) = std::env::var("ELECTRON_RS_IPC_TEST_MODE") else {
+      return;
+    };
+    match mode.as_str() {
+      "exit" => {
+        eprintln!("FAKE_CHILD_EXIT_MARKER");
+        std::process::exit(7);
+      }
+      "sleep" => {
+        eprintln!("FAKE_CHILD_SLEEP_MARKER");
+        std::thread::sleep(Duration::from_secs(30));
+        std::process::exit(0);
+      }
+      #[cfg(unix)]
+      "signal" => {
+        eprintln!("FAKE_CHILD_SIGNAL_MARKER");
+        unsafe {
+          libc::kill(libc::getpid(), libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_secs(30));
+        std::process::exit(0);
+      }
+      #[cfg(unix)]
+      "orphan" => {
+        eprintln!("FAKE_CHILD_ORPHAN_MARKER");
+        let grandchild = Command::new(std::env::current_exe().unwrap())
+          .args(["--exact", "ipc::tests::fake_child_worker", "--nocapture"])
+          .env("ELECTRON_RS_IPC_TEST_MODE", "sleep")
+          .stdin(Stdio::null())
+          .stdout(Stdio::null())
+          .stderr(Stdio::null())
+          .spawn()
+          .unwrap();
+        println!("GRANDCHILD_PID={}", grandchild.id());
+        let _ = io::stdout().flush();
+        std::mem::forget(grandchild);
+        std::process::exit(0);
+      }
+      _ => {}
+    }
+  }
+
+  fn wait_with_cached_status(mut child: Child) -> Child {
+    let status = child.wait().unwrap();
+    assert!(status.code().is_some() || !status.success(), "fake child must be reapable");
+    child
+  }
+
+  #[test]
+  fn shutdown_records_child_exit_code_and_stderr_tail() {
+    let (electron, _peer, _reader) = loopback(READY);
+    let mut child = spawn_fake_child("exit");
+    let tail = child.stderr.take().map(StderrTail::start);
+    let child = wait_with_cached_status(child);
+    *lock_unpoisoned(&electron.child) = Some(child);
+    *lock_unpoisoned(&electron.stderr) = tail;
+    electron.shutdown();
+    let diagnostics = electron.exit_diagnostics();
+    assert_eq!(diagnostics.exit, Some(ExitStatusInfo { code: Some(7), signal: None }));
+    assert!(!diagnostics.terminated_by_host);
+    assert!(
+      diagnostics
+        .stderr_tail
+        .iter()
+        .any(|line| line.contains("FAKE_CHILD_EXIT_MARKER")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn shutdown_records_external_signal_without_blaming_the_host() {
+    let (electron, _peer, _reader) = loopback(READY);
+    let mut child = spawn_fake_child("signal");
+    let tail = child.stderr.take().map(StderrTail::start);
+    let child = wait_with_cached_status(child);
+    *lock_unpoisoned(&electron.child) = Some(child);
+    *lock_unpoisoned(&electron.stderr) = tail;
+    electron.shutdown();
+    let diagnostics = electron.exit_diagnostics();
+    assert_eq!(diagnostics.exit, Some(ExitStatusInfo { code: None, signal: Some(9) }));
+    assert!(!diagnostics.terminated_by_host);
+    assert!(
+      diagnostics
+        .stderr_tail
+        .iter()
+        .any(|line| line.contains("FAKE_CHILD_SIGNAL_MARKER")),
+      "{diagnostics:?}"
+    );
+  }
+
+  #[test]
+  fn shutdown_terminates_a_live_child_and_marks_launcher_termination() {
+    let (electron, _peer, _reader) = loopback(READY);
+    let mut child = spawn_fake_child("sleep");
+    let tail = child.stderr.take().map(StderrTail::start);
+    *lock_unpoisoned(&electron.child) = Some(child);
+    *lock_unpoisoned(&electron.stderr) = tail;
+    let started = Instant::now();
+    electron.shutdown();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let diagnostics = electron.exit_diagnostics();
+    assert!(diagnostics.terminated_by_host);
+    assert!(diagnostics.exit.is_some());
+    #[cfg(unix)]
+    assert_eq!(diagnostics.exit.unwrap().signal, Some(9));
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn shutdown_terminates_orphans_left_in_the_electron_process_group() {
+    let (electron, _peer, _reader) = loopback(READY);
+    let mut child = spawn_fake_child("orphan");
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let tail = child.stderr.take().map(StderrTail::start);
+    let mut line = String::new();
+    let grandchild = loop {
+      line.clear();
+      assert!(stdout.read_line(&mut line).unwrap() > 0);
+      if let Some(pid) = line.trim().strip_prefix("GRANDCHILD_PID=") {
+        break pid.parse::<libc::pid_t>().unwrap();
+      }
+    };
+    assert_eq!(unsafe { libc::kill(grandchild, 0) }, 0);
+    let child = wait_with_cached_status(child);
+    *lock_unpoisoned(&electron.child) = Some(child);
+    *lock_unpoisoned(&electron.stderr) = tail;
+    electron.shutdown();
+    let diagnostics = electron.exit_diagnostics();
+    assert_eq!(diagnostics.orphan_cleanup, OrphanCleanup::Terminated, "{diagnostics:?}");
+    let deadline = Instant::now() + WAIT;
+    loop {
+      let result = unsafe { libc::kill(grandchild, 0) };
+      if result != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        break;
+      }
+      #[cfg(target_os = "linux")]
+      if std::fs::read_to_string(format!("/proc/{grandchild}/stat"))
+        .ok()
+        .and_then(|stat| stat.rsplit_once(')').map(|(_, rest)| rest.trim().chars().next()))
+        == Some(Some('Z'))
+      {
+        break;
+      }
+      assert!(Instant::now() < deadline, "grandchild {grandchild} survived process-group cleanup");
+      std::thread::sleep(Duration::from_millis(10));
+    }
   }
 }

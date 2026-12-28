@@ -16,7 +16,7 @@ use std::{fs, io, path::{Path, PathBuf}, process::Command as ProcessCommand};
 use acquisition::DistributionTarget;
 pub use acquisition::{arch, executable, platform};
 pub use command::{Command, CommandChunk, OutputStream};
-pub use ipc::{Electron, Event, RpcRequest};
+pub use ipc::{Electron, Event, ExitDiagnostics, ExitStatusInfo, OrphanCleanup, RpcRequest};
 pub use rpc::{app::SetTheme, Theme};
 
 pub use error::{ElectronError, Error};
