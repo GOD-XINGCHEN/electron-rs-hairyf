@@ -8,7 +8,7 @@ use std::{
   sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, SyncSender, TrySendError},
-    Arc, Condvar, Mutex, MutexGuard,
+    Arc, Condvar, Mutex, MutexGuard, Once,
   },
   time::{Duration, Instant},
 };
@@ -129,7 +129,7 @@ pub struct Electron {
   subscribers: Mutex<Subscribers>,
   next_id: AtomicU64,
   closed: AtomicBool,
-  shutdown_started: AtomicBool,
+  shutdown_once: Once,
   child: Mutex<Option<Child>>,
   stderr: Mutex<Option<StderrTail>>,
   diagnostics: Mutex<ExitDiagnostics>,
@@ -367,7 +367,7 @@ impl Electron {
       }),
       next_id: AtomicU64::new(0),
       closed: AtomicBool::new(false),
-      shutdown_started: AtomicBool::new(false),
+      shutdown_once: Once::new(),
       child: Mutex::new(Some(child)),
       stderr: Mutex::new(stderr_tail),
       diagnostics: Mutex::new(ExitDiagnostics::default()),
@@ -594,9 +594,10 @@ impl Electron {
 
   /// Close IPC, wake pending calls, close subscriptions, and terminate/reap Electron.
   pub fn shutdown(&self) {
-    if self.shutdown_started.swap(true, Ordering::SeqCst) {
-      return;
-    }
+    self.shutdown_once.call_once(|| self.shutdown_inner());
+  }
+
+  fn shutdown_inner(&self) {
     let _ = self.shutdown_stream.shutdown(Shutdown::Both);
     let mut exit = None;
     let mut terminated_by_host = false;
@@ -611,8 +612,7 @@ impl Electron {
       match child.try_wait() {
         Ok(Some(status)) => exit = Some(exit_status_info(status)),
         Ok(None) | Err(_) => {
-          terminated_by_host = true;
-          let _ = child.kill();
+          terminated_by_host = child.kill().is_ok();
           exit = child.wait().ok().map(exit_status_info);
         }
       }
@@ -1158,7 +1158,7 @@ mod tests {
       }),
       next_id: AtomicU64::new(0),
       closed: AtomicBool::new(false),
-      shutdown_started: AtomicBool::new(false),
+      shutdown_once: Once::new(),
       child: Mutex::new(None),
       stderr: Mutex::new(None),
       diagnostics: Mutex::new(ExitDiagnostics::default()),
@@ -2001,6 +2001,33 @@ mod tests {
     assert!(diagnostics.exit.is_some());
     #[cfg(unix)]
     assert_eq!(diagnostics.exit.unwrap().signal, Some(9));
+  }
+
+  #[test]
+  fn concurrent_shutdown_callers_wait_for_the_same_cleanup_to_finish() {
+    let (electron, _peer, _reader) = loopback(READY);
+    let mut child = spawn_fake_child("sleep");
+    let tail = child.stderr.take().map(StderrTail::start);
+    *lock_unpoisoned(&electron.child) = Some(child);
+    *lock_unpoisoned(&electron.stderr) = tail;
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let handles: Vec<_> = (0..2)
+      .map(|_| {
+        let electron = Arc::clone(&electron);
+        let barrier = Arc::clone(&barrier);
+        std::thread::spawn(move || {
+          barrier.wait();
+          electron.shutdown();
+          electron.exit_diagnostics()
+        })
+      })
+      .collect();
+    barrier.wait();
+    for handle in handles {
+      let diagnostics = handle.join().unwrap();
+      assert!(diagnostics.exit.is_some(), "shutdown returned before cleanup finished: {diagnostics:?}");
+      assert!(diagnostics.terminated_by_host);
+    }
   }
 
   #[cfg(unix)]
