@@ -601,9 +601,13 @@ impl Electron {
     let mut exit = None;
     let mut terminated_by_host = false;
     let mut orphan_cleanup = OrphanCleanup::None;
+    #[cfg(unix)]
     let mut child_pid = None;
     if let Some(mut child) = lock_unpoisoned(&self.child).take() {
-      child_pid = Some(child.id());
+      #[cfg(unix)]
+      {
+        child_pid = Some(child.id());
+      }
       match child.try_wait() {
         Ok(Some(status)) => exit = Some(exit_status_info(status)),
         Ok(None) | Err(_) => {
