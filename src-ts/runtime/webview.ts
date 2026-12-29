@@ -98,15 +98,18 @@ export class Webview extends EventEmitter<WebviewEvents> {
   get authenticatedWebHost(): unknown { return this.config.authenticatedWebHost }
   get browserHost(): boolean { return this.config.browserHost === true }
   get trustedOrigin(): string { return this.authenticatedOrigin ?? documentOrigin(this.initialUrl) }
-  terminateRenderer(expectedUrl: string, deadlineMs: number): number | null {
-    if (!Number.isSafeInteger(deadlineMs) || Date.now() >= deadlineMs) return null
+  rendererTerminationContext() {
+    return { rendererPid: this.contents.getOSProcessId(), documentGeneration: this.generation, monotonicMs: Math.floor(performance.now()) }
+  }
+  terminateRenderer(expectedUrl: string, expectedRendererPid: number, expectedDocumentGeneration: number, deadlineMonotonicMs: number): number | null {
+    if (!Number.isSafeInteger(deadlineMonotonicMs) || performance.now() >= deadlineMonotonicMs) return null
     const matches = webContents.getAllWebContents().filter(contents => {
       try { return !contents.isDestroyed() && contents.getType() === 'window' && contents.getURL() === expectedUrl }
       catch { return false }
     })
-    if (matches.length !== 1 || matches[0].id !== this.contentsId) return null
+    if (matches.length !== 1 || matches[0].id !== this.contentsId || this.generation !== expectedDocumentGeneration) return null
     const pid = this.contents.getOSProcessId()
-    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null
+    if (pid !== expectedRendererPid || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null
     try {
       process.kill(pid, 'SIGKILL')
       return pid

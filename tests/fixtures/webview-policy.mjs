@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
 import vm from 'node:vm'
+import { performance } from 'node:perf_hooks'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { createRuntime } from './runtime-modules.mjs'
 
@@ -161,7 +162,7 @@ const electron = {
 }
 const context = vm.createContext({
   process: { argv: ['node', 'main.cjs', '--port', '1'], env: {}, platform: 'win32', pid: 90000, kill(pid, signal) { rendererKills.push({ pid, signal }) } },
-  Buffer, URL, Request, Response, Headers, Uint8Array, console,
+  Buffer, URL, Request, Response, Headers, Uint8Array, console, performance,
   setTimeout(callback, delay) {
     const timer = { callback, delay, unreferenced: false, unref() { this.unreferenced = true } }
     timers.add(timer)
@@ -295,20 +296,26 @@ async function navigation() {
   for (const contents of contentsById.values()) contents.url = `https://unrelated.invalid/${contents.id}`
   const target = window.webContents
   const other = noHandler.webContents
+  const targetPid = target.getOSProcessId()
+  const expectedDocumentGeneration = runtime.webviews.get(10).documentGeneration
+  const terminationInput = { webviewId: 10, expectedUrl: staleUrl, expectedRendererPid: targetPid, expectedDocumentGeneration, deadlineMonotonicMs: Math.floor(performance.now()) + 60_000, deadlineMs: Date.now() + 60_000 }
   target.url = 'https://current.invalid/'
   other.url = staleUrl
-  const staleResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() + 60_000 })
+  const staleResult = runtime.handle('webview.terminateRenderer', terminationInput)
   const staleKills = [...rendererKills]
   target.url = staleUrl
   other.url = 'https://other.invalid/'
-  const targetPid = target.getOSProcessId()
-  const successResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() + 60_000 })
+  const successResult = runtime.handle('webview.terminateRenderer', terminationInput)
   const successKills = [...rendererKills]
+  target.osPid = 1002
+  const replacedResult = runtime.handle('webview.terminateRenderer', terminationInput)
   target.osPid = 90000
-  const invalidPidResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() + 60_000 })
+  const invalidPidResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, expectedRendererPid: 90000 })
   target.osPid = 1000 + target.id
-  const expiredResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() - 1 })
-  const termination = { staleResult, staleKills, successResult, successKills, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills] }
+  const expiredResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, deadlineMonotonicMs: Math.floor(performance.now()) - 1, deadlineMs: Date.now() - 1 })
+  runtime.webviews.get(10).generation++
+  const staleGenerationResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, deadlineMonotonicMs: Math.floor(performance.now()) + 60_000, deadlineMs: Date.now() + 60_000 })
+  const termination = { staleResult, staleKills, successResult, successKills, replacedResult, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills], staleGenerationResult, staleGenerationKills: [...rendererKills] }
   return {
     waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external, termination,
     loads: [window.webContents.loads, child.webContents.loads], cleanup: cleanup(),
