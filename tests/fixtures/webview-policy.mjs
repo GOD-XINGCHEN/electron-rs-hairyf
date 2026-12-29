@@ -37,6 +37,7 @@ const ipcListeners = new Map()
 const ipcHandlers = new Map()
 const external = []
 const rendererKills = []
+let monotonicNow = 0
 let nextContents = 0
 let nextSession = 0
 function makeSession() {
@@ -162,7 +163,8 @@ const electron = {
 }
 const context = vm.createContext({
   process: { argv: ['node', 'main.cjs', '--port', '1'], env: {}, platform: 'win32', pid: 90000, kill(pid, signal) { rendererKills.push({ pid, signal }) } },
-  Buffer, URL, Request, Response, Headers, Uint8Array, console, performance,
+  Buffer, URL, Request, Response, Headers, Uint8Array, console,
+  performance: { now: () => monotonicNow },
   setTimeout(callback, delay) {
     const timer = { callback, delay, unreferenced: false, unref() { this.unreferenced = true } }
     timers.add(timer)
@@ -312,10 +314,13 @@ async function navigation() {
   target.osPid = 90000
   const invalidPidResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, expectedRendererPid: 90000 })
   target.osPid = 1000 + target.id
-  const expiredResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, deadlineMonotonicMs: Math.floor(performance.now()) - 1, deadlineMs: Date.now() - 1 })
+  const expiredResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, deadlineMonotonicMs: monotonicNow - 1, deadlineMs: Date.now() - 1 })
   runtime.webviews.get(10).generation++
   const staleGenerationResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, deadlineMonotonicMs: Math.floor(performance.now()) + 60_000, deadlineMs: Date.now() + 60_000 })
-  const termination = { staleResult, staleKills, successResult, successKills, replacedResult, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills], staleGenerationResult, staleGenerationKills: [...rendererKills] }
+  target.osPid = 1000 + target.id
+  target.getOSProcessId = () => { monotonicNow = 60_001; return target.osPid }
+  const expiredDuringMatchResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, expectedDocumentGeneration: expectedDocumentGeneration + 1, deadlineMonotonicMs: 60_000, deadlineMs: Date.now() + 60_000 })
+  const termination = { staleResult, staleKills, successResult, successKills, replacedResult, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills], staleGenerationResult, staleGenerationKills: [...rendererKills], expiredDuringMatchResult, expiredDuringMatchKills: [...rendererKills] }
   return {
     waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external, termination,
     loads: [window.webContents.loads, child.webContents.loads], cleanup: cleanup(),

@@ -110,6 +110,7 @@ export class Webview extends EventEmitter<WebviewEvents> {
     if (matches.length !== 1 || matches[0].id !== this.contentsId || this.generation !== expectedDocumentGeneration) return null
     const pid = this.contents.getOSProcessId()
     if (pid !== expectedRendererPid || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null
+    if (performance.now() >= deadlineMonotonicMs) return null
     try {
       process.kill(pid, 'SIGKILL')
       return pid
