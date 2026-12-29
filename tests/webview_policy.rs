@@ -141,6 +141,14 @@ fn navigation_pauses_native_requests_and_cleans_up_every_decision_path() {
     json!([["https://page.invalid/"], ["https://child.invalid/"]]),
     "decisions never replay POST navigation with loadURL"
   );
+  assert_eq!(observed["termination"], json!({
+    "staleResult": null,
+    "staleKills": [],
+    "successResult": 1001,
+    "successKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+    "invalidPidResult": null,
+    "invalidPidKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+  }));
   assert_eq!(observed["cleanup"], clean);
 }
 

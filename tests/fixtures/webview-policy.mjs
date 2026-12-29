@@ -35,6 +35,7 @@ const lifecycleDestroyedListeners = new Set()
 const ipcListeners = new Map()
 const ipcHandlers = new Map()
 const external = []
+const rendererKills = []
 let nextContents = 0
 let nextSession = 0
 function makeSession() {
@@ -102,6 +103,8 @@ class Contents extends EventEmitter {
   setWindowOpenHandler(callback) { this.openWindow = callback }
   loadURL(url) { this.url = url; this.loads.push(url); this.emit('dom-ready'); return Promise.resolve() }
   getURL() { return this.url ?? '' }
+  getType() { return 'window' }
+  getOSProcessId() { return this.osPid ?? 1000 + this.id }
   isLoadingMainFrame() { return false }
   close() { this.destroyed = true; this.emit('destroyed') }
 }
@@ -153,11 +156,11 @@ const electron = {
     on: (name, callback) => ipcListeners.set(name, callback),
     handle: (name, callback) => ipcHandlers.set(name, callback),
   },
-  webContents: { fromId: (id) => contentsById.get(id) },
+  webContents: { fromId: (id) => contentsById.get(id), getAllWebContents: () => [...contentsById.values()] },
   shell: { openExternal: (...args) => external.push(args) },
 }
 const context = vm.createContext({
-  process: { argv: ['node', 'main.cjs', '--port', '1'], env: {}, platform: 'win32' },
+  process: { argv: ['node', 'main.cjs', '--port', '1'], env: {}, platform: 'win32', pid: 90000, kill(pid, signal) { rendererKills.push({ pid, signal }) } },
   Buffer, URL, Request, Response, Headers, Uint8Array, console,
   setTimeout(callback, delay) {
     const timer = { callback, delay, unreferenced: false, unref() { this.unreferenced = true } }
@@ -288,8 +291,24 @@ async function navigation() {
       popups.push({ url, reply: contents.openWindow({ url }) })
     }
   }
+  const staleUrl = 'https://stale.invalid/'
+  for (const contents of contentsById.values()) contents.url = `https://unrelated.invalid/${contents.id}`
+  const target = window.webContents
+  const other = noHandler.webContents
+  target.url = 'https://current.invalid/'
+  other.url = staleUrl
+  const staleResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl })
+  const staleKills = [...rendererKills]
+  target.url = staleUrl
+  other.url = 'https://other.invalid/'
+  const targetPid = target.getOSProcessId()
+  const successResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl })
+  const successKills = [...rendererKills]
+  target.osPid = 90000
+  const invalidPidResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl })
+  const termination = { staleResult, staleKills, successResult, successKills, invalidPidResult, invalidPidKills: [...rendererKills] }
   return {
-    waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external,
+    waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external, termination,
     loads: [window.webContents.loads, child.webContents.loads], cleanup: cleanup(),
   }
 }

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { documentOrigin } from './origin'
-import { Menu } from 'electron'
+import { Menu, webContents } from 'electron'
 import type { ContextMenuParams, Cookie, Event, Input, MenuItemConstructorOptions, Rectangle, WebContents, WebContentsView } from 'electron'
 import { cssColor, type Window } from './window'
 import { compactObject } from '../utils'
@@ -98,6 +98,19 @@ export class Webview extends EventEmitter<WebviewEvents> {
   get authenticatedWebHost(): unknown { return this.config.authenticatedWebHost }
   get browserHost(): boolean { return this.config.browserHost === true }
   get trustedOrigin(): string { return this.authenticatedOrigin ?? documentOrigin(this.initialUrl) }
+  terminateRenderer(expectedUrl: string): number | null {
+    const matches = webContents.getAllWebContents().filter(contents => {
+      try { return !contents.isDestroyed() && contents.getType() === 'window' && contents.getURL() === expectedUrl }
+      catch { return false }
+    })
+    if (matches.length !== 1 || matches[0].id !== this.contentsId) return null
+    const pid = this.contents.getOSProcessId()
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null
+    try {
+      process.kill(pid, 'SIGKILL')
+      return pid
+    } catch { return null }
+  }
   setAuthenticatedOrigin(origin: string): void { this.authenticatedOrigin = origin }
   acceptsNavigation(url: string): boolean {
     return this.pendingTrustedNavigation !== undefined ? url === this.pendingTrustedNavigation.url : this.acceptsIpc(url)
