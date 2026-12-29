@@ -148,6 +148,8 @@ fn navigation_pauses_native_requests_and_cleans_up_every_decision_path() {
     "successKills": [{ "pid": 1001, "signal": "SIGKILL" }],
     "invalidPidResult": null,
     "invalidPidKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+    "expiredResult": null,
+    "expiredKills": [{ "pid": 1001, "signal": "SIGKILL" }],
   }));
   assert_eq!(observed["cleanup"], clean);
 }

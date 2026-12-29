@@ -691,7 +691,7 @@ pub mod webview {
   requests! {
     Create { window_id: u32, #[serde(flatten)] config: Config } => Created, "webview.create", deferred = true;
     Url { webview_id: u32 } => String, "webview.url";
-    TerminateRenderer { webview_id: u32, expected_url: String } => Option<u32>, "webview.terminateRenderer", deferred = true;
+    TerminateRenderer { webview_id: u32, expected_url: String, deadline_ms: u64 } => Option<u32>, "webview.terminateRenderer", deferred = true;
     Eval { webview_id: u32, script: String, #[serde(skip_serializing_if = "Option::is_none")] document_generation: Option<u64> } => Value, "webview.eval", deferred = true;
     NewWindowResponse { id: u64, response: NewWindowDecision } => (), "webview.newWindowResponse";
     NavigationResponse { id: u64, allow: bool } => (), "webview.navigationResponse";

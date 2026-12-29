@@ -98,7 +98,8 @@ export class Webview extends EventEmitter<WebviewEvents> {
   get authenticatedWebHost(): unknown { return this.config.authenticatedWebHost }
   get browserHost(): boolean { return this.config.browserHost === true }
   get trustedOrigin(): string { return this.authenticatedOrigin ?? documentOrigin(this.initialUrl) }
-  terminateRenderer(expectedUrl: string): number | null {
+  terminateRenderer(expectedUrl: string, deadlineMs: number): number | null {
+    if (!Number.isSafeInteger(deadlineMs) || Date.now() >= deadlineMs) return null
     const matches = webContents.getAllWebContents().filter(contents => {
       try { return !contents.isDestroyed() && contents.getType() === 'window' && contents.getURL() === expectedUrl }
       catch { return false }

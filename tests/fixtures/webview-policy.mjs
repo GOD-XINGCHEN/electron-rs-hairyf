@@ -297,16 +297,18 @@ async function navigation() {
   const other = noHandler.webContents
   target.url = 'https://current.invalid/'
   other.url = staleUrl
-  const staleResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl })
+  const staleResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() + 60_000 })
   const staleKills = [...rendererKills]
   target.url = staleUrl
   other.url = 'https://other.invalid/'
   const targetPid = target.getOSProcessId()
-  const successResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl })
+  const successResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() + 60_000 })
   const successKills = [...rendererKills]
   target.osPid = 90000
-  const invalidPidResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl })
-  const termination = { staleResult, staleKills, successResult, successKills, invalidPidResult, invalidPidKills: [...rendererKills] }
+  const invalidPidResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() + 60_000 })
+  target.osPid = 1000 + target.id
+  const expiredResult = runtime.handle('webview.terminateRenderer', { webviewId: 10, expectedUrl: staleUrl, deadlineMs: Date.now() - 1 })
+  const termination = { staleResult, staleKills, successResult, successKills, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills] }
   return {
     waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external, termination,
     loads: [window.webContents.loads, child.webContents.loads], cleanup: cleanup(),
