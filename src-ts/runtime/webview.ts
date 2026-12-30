@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { documentOrigin } from './origin'
-import { Menu, webContents } from 'electron'
+import { Menu } from 'electron'
 import type { ContextMenuParams, Cookie, Event, Input, MenuItemConstructorOptions, Rectangle, WebContents, WebContentsView } from 'electron'
 import { cssColor, type Window } from './window'
 import { compactObject } from '../utils'
@@ -103,12 +103,9 @@ export class Webview extends EventEmitter<WebviewEvents> {
   }
   terminateRenderer(expectedUrl: string, expectedRendererPid: number, expectedDocumentGeneration: number, deadlineMonotonicMs: number): number | null {
     if (!Number.isSafeInteger(deadlineMonotonicMs) || performance.now() >= deadlineMonotonicMs) return null
-    const matches = webContents.getAllWebContents().filter(contents => {
-      try { return !contents.isDestroyed() && contents.getType() === 'window' && contents.getURL() === expectedUrl }
-      catch { return false }
-    })
-    if (matches.length !== 1 || matches[0].id !== this.contentsId || this.generation !== expectedDocumentGeneration) return null
-    const pid = this.contents.getOSProcessId()
+    const contents = this.contents
+    if (contents.isDestroyed() || contents.getType() !== 'window' || contents.id !== this.contentsId || contents.getURL() !== expectedUrl || this.generation !== expectedDocumentGeneration) return null
+    const pid = contents.getOSProcessId()
     if (pid !== expectedRendererPid || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null
     if (performance.now() >= deadlineMonotonicMs) return null
     try {

@@ -309,6 +309,10 @@ async function navigation() {
   other.url = 'https://other.invalid/'
   const successResult = runtime.handle('webview.terminateRenderer', terminationInput)
   const successKills = [...rendererKills]
+  other.url = staleUrl
+  const duplicateResult = runtime.handle('webview.terminateRenderer', terminationInput)
+  const duplicateKills = [...rendererKills]
+  other.url = 'https://other.invalid/'
   target.osPid = 1002
   const replacedResult = runtime.handle('webview.terminateRenderer', terminationInput)
   target.osPid = 90000
@@ -320,7 +324,7 @@ async function navigation() {
   target.osPid = 1000 + target.id
   target.getOSProcessId = () => { monotonicNow = 60_001; return target.osPid }
   const expiredDuringMatchResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, expectedDocumentGeneration: expectedDocumentGeneration + 1, deadlineMonotonicMs: 60_000, deadlineMs: Date.now() + 60_000 })
-  const termination = { staleResult, staleKills, successResult, successKills, replacedResult, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills], staleGenerationResult, staleGenerationKills: [...rendererKills], expiredDuringMatchResult, expiredDuringMatchKills: [...rendererKills] }
+  const termination = { staleResult, staleKills, successResult, successKills, duplicateResult, duplicateKills, replacedResult, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills], staleGenerationResult, staleGenerationKills: [...rendererKills], expiredDuringMatchResult, expiredDuringMatchKills: [...rendererKills] }
   return {
     waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external, termination,
     loads: [window.webContents.loads, child.webContents.loads], cleanup: cleanup(),

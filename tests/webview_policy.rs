@@ -146,15 +146,32 @@ fn navigation_pauses_native_requests_and_cleans_up_every_decision_path() {
     "staleKills": [],
     "successResult": 1001,
     "successKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+    "duplicateResult": 1001,
+    "duplicateKills": [
+      { "pid": 1001, "signal": "SIGKILL" },
+      { "pid": 1001, "signal": "SIGKILL" },
+    ],
     "replacedResult": null,
     "invalidPidResult": null,
-    "invalidPidKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+    "invalidPidKills": [
+      { "pid": 1001, "signal": "SIGKILL" },
+      { "pid": 1001, "signal": "SIGKILL" },
+    ],
     "expiredResult": null,
-    "expiredKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+    "expiredKills": [
+      { "pid": 1001, "signal": "SIGKILL" },
+      { "pid": 1001, "signal": "SIGKILL" },
+    ],
     "staleGenerationResult": null,
-    "staleGenerationKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+    "staleGenerationKills": [
+      { "pid": 1001, "signal": "SIGKILL" },
+      { "pid": 1001, "signal": "SIGKILL" },
+    ],
     "expiredDuringMatchResult": null,
-    "expiredDuringMatchKills": [{ "pid": 1001, "signal": "SIGKILL" }],
+    "expiredDuringMatchKills": [
+      { "pid": 1001, "signal": "SIGKILL" },
+      { "pid": 1001, "signal": "SIGKILL" },
+    ],
   }));
   assert_eq!(observed["cleanup"], clean);
 }
