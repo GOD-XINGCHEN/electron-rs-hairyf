@@ -98,6 +98,21 @@ export class Webview extends EventEmitter<WebviewEvents> {
   get authenticatedWebHost(): unknown { return this.config.authenticatedWebHost }
   get browserHost(): boolean { return this.config.browserHost === true }
   get trustedOrigin(): string { return this.authenticatedOrigin ?? documentOrigin(this.initialUrl) }
+  rendererTerminationContext() {
+    return { rendererPid: this.contents.getOSProcessId(), documentGeneration: this.generation, monotonicMs: Math.floor(performance.now()) }
+  }
+  terminateRenderer(expectedUrl: string, expectedRendererPid: number, expectedDocumentGeneration: number, deadlineMonotonicMs: number): number | null {
+    if (!Number.isSafeInteger(deadlineMonotonicMs) || performance.now() >= deadlineMonotonicMs) return null
+    const contents = this.contents
+    if (contents.isDestroyed() || contents.getType() !== 'window' || contents.id !== this.contentsId || contents.getURL() !== expectedUrl || this.generation !== expectedDocumentGeneration) return null
+    const pid = contents.getOSProcessId()
+    if (pid !== expectedRendererPid || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null
+    if (performance.now() >= deadlineMonotonicMs) return null
+    try {
+      process.kill(pid, 'SIGKILL')
+      return pid
+    } catch { return null }
+  }
   setAuthenticatedOrigin(origin: string): void { this.authenticatedOrigin = origin }
   acceptsNavigation(url: string): boolean {
     return this.pendingTrustedNavigation !== undefined ? url === this.pendingTrustedNavigation.url : this.acceptsIpc(url)

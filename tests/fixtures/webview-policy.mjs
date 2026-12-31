@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
 import vm from 'node:vm'
+import { performance } from 'node:perf_hooks'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { createRuntime } from './runtime-modules.mjs'
 
@@ -35,6 +36,8 @@ const lifecycleDestroyedListeners = new Set()
 const ipcListeners = new Map()
 const ipcHandlers = new Map()
 const external = []
+const rendererKills = []
+let monotonicNow = 0
 let nextContents = 0
 let nextSession = 0
 function makeSession() {
@@ -102,6 +105,8 @@ class Contents extends EventEmitter {
   setWindowOpenHandler(callback) { this.openWindow = callback }
   loadURL(url) { this.url = url; this.loads.push(url); this.emit('dom-ready'); return Promise.resolve() }
   getURL() { return this.url ?? '' }
+  getType() { return 'window' }
+  getOSProcessId() { return this.osPid ?? 1000 + this.id }
   isLoadingMainFrame() { return false }
   close() { this.destroyed = true; this.emit('destroyed') }
 }
@@ -153,12 +158,13 @@ const electron = {
     on: (name, callback) => ipcListeners.set(name, callback),
     handle: (name, callback) => ipcHandlers.set(name, callback),
   },
-  webContents: { fromId: (id) => contentsById.get(id) },
+  webContents: { fromId: (id) => contentsById.get(id), getAllWebContents: () => [...contentsById.values()] },
   shell: { openExternal: (...args) => external.push(args) },
 }
 const context = vm.createContext({
-  process: { argv: ['node', 'main.cjs', '--port', '1'], env: {}, platform: 'win32' },
+  process: { argv: ['node', 'main.cjs', '--port', '1'], env: {}, platform: 'win32', pid: 90000, kill(pid, signal) { rendererKills.push({ pid, signal }) } },
   Buffer, URL, Request, Response, Headers, Uint8Array, console,
+  performance: { now: () => monotonicNow },
   setTimeout(callback, delay) {
     const timer = { callback, delay, unreferenced: false, unref() { this.unreferenced = true } }
     timers.add(timer)
@@ -288,8 +294,39 @@ async function navigation() {
       popups.push({ url, reply: contents.openWindow({ url }) })
     }
   }
+  const staleUrl = 'https://stale.invalid/'
+  for (const contents of contentsById.values()) contents.url = `https://unrelated.invalid/${contents.id}`
+  const target = window.webContents
+  const other = noHandler.webContents
+  const targetPid = target.getOSProcessId()
+  const expectedDocumentGeneration = runtime.webviews.get(10).documentGeneration
+  const terminationInput = { webviewId: 10, expectedUrl: staleUrl, expectedRendererPid: targetPid, expectedDocumentGeneration, deadlineMonotonicMs: Math.floor(performance.now()) + 60_000, deadlineMs: Date.now() + 60_000 }
+  target.url = 'https://current.invalid/'
+  other.url = staleUrl
+  const staleResult = runtime.handle('webview.terminateRenderer', terminationInput)
+  const staleKills = [...rendererKills]
+  target.url = staleUrl
+  other.url = 'https://other.invalid/'
+  const successResult = runtime.handle('webview.terminateRenderer', terminationInput)
+  const successKills = [...rendererKills]
+  other.url = staleUrl
+  const duplicateResult = runtime.handle('webview.terminateRenderer', terminationInput)
+  const duplicateKills = [...rendererKills]
+  other.url = 'https://other.invalid/'
+  target.osPid = 1002
+  const replacedResult = runtime.handle('webview.terminateRenderer', terminationInput)
+  target.osPid = 90000
+  const invalidPidResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, expectedRendererPid: 90000 })
+  target.osPid = 1000 + target.id
+  const expiredResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, deadlineMonotonicMs: monotonicNow - 1, deadlineMs: Date.now() - 1 })
+  runtime.webviews.get(10).generation++
+  const staleGenerationResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, deadlineMonotonicMs: Math.floor(performance.now()) + 60_000, deadlineMs: Date.now() + 60_000 })
+  target.osPid = 1000 + target.id
+  target.getOSProcessId = () => { monotonicNow = 60_001; return target.osPid }
+  const expiredDuringMatchResult = runtime.handle('webview.terminateRenderer', { ...terminationInput, expectedDocumentGeneration: expectedDocumentGeneration + 1, deadlineMonotonicMs: 60_000, deadlineMs: Date.now() + 60_000 })
+  const termination = { staleResult, staleKills, successResult, successKills, duplicateResult, duplicateKills, replacedResult, invalidPidResult, invalidPidKills: [...rendererKills], expiredResult, expiredKills: [...rendererKills], staleGenerationResult, staleGenerationKills: [...rendererKills], expiredDuringMatchResult, expiredDuringMatchKills: [...rendererKills] }
   return {
-    waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external,
+    waiting, denied, decided, bypass, rejected, crossOrigin, lifecycle, retired, popups, external, termination,
     loads: [window.webContents.loads, child.webContents.loads], cleanup: cleanup(),
   }
 }

@@ -688,9 +688,19 @@ pub mod webview {
     pub expiration_date: Option<f64>,
   }
 
+  #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  pub struct TerminationContextInfo {
+    pub renderer_pid: u32,
+    pub document_generation: u64,
+    pub monotonic_ms: u64,
+  }
+
   requests! {
     Create { window_id: u32, #[serde(flatten)] config: Config } => Created, "webview.create", deferred = true;
     Url { webview_id: u32 } => String, "webview.url";
+    TerminationContext { webview_id: u32 } => TerminationContextInfo, "webview.rendererTerminationContext", deferred = true;
+    TerminateRenderer { webview_id: u32, expected_url: String, expected_renderer_pid: u32, expected_document_generation: u64, deadline_monotonic_ms: u64 } => Option<u32>, "webview.terminateRenderer", deferred = true;
     Eval { webview_id: u32, script: String, #[serde(skip_serializing_if = "Option::is_none")] document_generation: Option<u64> } => Value, "webview.eval", deferred = true;
     NewWindowResponse { id: u64, response: NewWindowDecision } => (), "webview.newWindowResponse";
     NavigationResponse { id: u64, allow: bool } => (), "webview.navigationResponse";
@@ -1283,6 +1293,11 @@ mod tests {
       response::<webview::Url>(json!("about:blank")),
       "about:blank"
     );
+    assert_eq!(response::<webview::TerminationContext>(json!({
+      "rendererPid": 17, "documentGeneration": 3, "monotonicMs": 42,
+    })), webview::TerminationContextInfo { renderer_pid: 17, document_generation: 3, monotonic_ms: 42 });
+    assert_eq!(response::<webview::TerminateRenderer>(json!(17)), Some(17));
+    assert_eq!(response::<webview::TerminateRenderer>(Value::Null), None);
     assert!(response::<webview::CanGoBack>(json!(true)));
     assert!(!response::<webview::CanGoForward>(json!(false)));
     assert!(response::<webview::IsDevtoolsOpen>(json!(true)));
